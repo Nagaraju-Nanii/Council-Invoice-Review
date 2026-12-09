@@ -1,0 +1,134 @@
+{% extends "base.html" %}
+{% block title %}Review {{ result.filename }} — Council Invoice Review{% endblock %}
+{% block content %}
+<h1>Review: {{ result.filename }}</h1>
+<p class="muted">SHA-256: <code>{{ result.sha256 }}</code></p>
+
+{% if result.status == "HOLD" %}
+<div class="banner banner-error"><strong>HOLD — DO NOT APPROVE UNTIL INVESTIGATED</strong></div>
+{% elif result.status == "HUMAN REVIEW REQUIRED" %}
+<div class="banner banner-warn"><strong>HUMAN REVIEW REQUIRED</strong></div>
+{% else %}
+<div class="banner banner-ok"><strong>NO CONFIGURED CHECKS FAILED — CLERK DECISION STILL REQUIRED</strong></div>
+{% endif %}
+
+<section class="card">
+  <h2>2. Findings</h2>
+  {% if result.blockers %}
+  <h3 class="text-error">Blocking issues</h3>
+  <ul>{% for item in result.blockers %}<li>{{ item }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% if result.flags %}
+  <h3 class="text-warn">Outstanding checks</h3>
+  <ul>{% for item in result.flags %}<li>{{ item }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% if not result.blockers and not result.flags %}
+  <p class="muted">No configured checks failed. This is not proof that the supplier is genuine, goods were received, funds are available, or payment is authorized.</p>
+  {% endif %}
+</section>
+
+<form method="post" action="{{ url_for('record_review') }}">
+  <input type="hidden" name="file_sha256" value="{{ result.sha256 }}">
+  <input type="hidden" name="filename" value="{{ result.filename }}">
+
+  <section class="card">
+    <h2>3. Extracted invoice fields</h2>
+    <p class="muted">Extraction is a suggestion, not a verified record. Check every value against the original document.</p>
+    <div class="grid">
+      <label>Vendor / supplier
+        <input type="text" name="vendor" value="{{ result.fields.vendor }}" maxlength="120">
+      </label>
+      <label>Invoice number
+        <input type="text" name="invoice_number" value="{{ result.fields.invoice_number }}" maxlength="120">
+      </label>
+      <label>Invoice date
+        <input type="text" name="invoice_date" value="{{ result.fields.invoice_date }}" maxlength="40">
+      </label>
+      <label>Due date
+        <input type="text" name="due_date" value="{{ result.fields.due_date }}" maxlength="40">
+      </label>
+      <label>Currency
+        <select name="currency">
+          {% for option in ["Not identified", "INR", "USD", "GBP", "EUR", "Other"] %}
+          <option value="{{ option }}" {% if result.fields.currency == option %}selected{% endif %}>{{ option }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Subtotal
+        <input type="number" name="subtotal" step="0.01" min="0" value="{{ '%.2f'|format(result.fields.subtotal) if result.fields.subtotal is not none else '' }}">
+      </label>
+      <label>Tax
+        <input type="number" name="tax" step="0.01" min="0" value="{{ '%.2f'|format(result.fields.tax) if result.fields.tax is not none else '' }}">
+      </label>
+      <label>Invoice total
+        <input type="number" name="total" step="0.01" min="0" value="{{ '%.2f'|format(result.fields.total) if result.fields.total is not none else '' }}">
+      </label>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>4. Line items</h2>
+    <table id="items-table">
+      <thead>
+        <tr><th>Description</th><th>Quantity</th><th>Unit price</th><th>Line total</th><th></th></tr>
+      </thead>
+      <tbody>
+        {% for item in result.line_items %}
+        <tr>
+          <td><input type="text" name="description" value="{{ item.Description }}" maxlength="120"></td>
+          <td><input type="number" name="quantity" step="0.01" min="0" value="{{ '%.2f'|format(item.Quantity) }}"></td>
+          <td><input type="number" name="unit_price" step="0.01" min="0" value="{{ '%.2f'|format(item['Unit price']) }}"></td>
+          <td><input type="number" name="line_total" step="0.01" min="0" value="{{ '%.2f'|format(item['Line total']) }}"></td>
+          <td><button type="button" class="link" onclick="removeRow(this)">Remove</button></td>
+        </tr>
+        {% else %}
+        <tr>
+          <td><input type="text" name="description" value="" maxlength="120"></td>
+          <td><input type="number" name="quantity" step="0.01" min="0" value=""></td>
+          <td><input type="number" name="unit_price" step="0.01" min="0" value=""></td>
+          <td><input type="number" name="line_total" step="0.01" min="0" value=""></td>
+          <td><button type="button" class="link" onclick="removeRow(this)">Remove</button></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <p><button type="button" class="secondary" onclick="addRow()">Add line item</button></p>
+  </section>
+
+  <section class="card">
+    <label class="confirm">
+      <input type="checkbox" name="confirmed" required>
+      I compared the displayed fields and line items with the original invoice.
+    </label>
+    <p><button type="submit">Record review</button></p>
+    <p class="muted">Recording a review does not approve the invoice and does not initiate payment.</p>
+  </section>
+</form>
+
+<section class="card">
+  <details>
+    <summary>Inspect extracted source text</summary>
+    <pre class="source-text">{{ result.text }}</pre>
+  </details>
+</section>
+
+<script>
+  function addRow() {
+    const body = document.querySelector("#items-table tbody");
+    const row = document.createElement("tr");
+    row.innerHTML = `
+      <td><input type="text" name="description" maxlength="120"></td>
+      <td><input type="number" name="quantity" step="0.01" min="0"></td>
+      <td><input type="number" name="unit_price" step="0.01" min="0"></td>
+      <td><input type="number" name="line_total" step="0.01" min="0"></td>
+      <td><button type="button" class="link" onclick="removeRow(this)">Remove</button></td>`;
+    body.appendChild(row);
+  }
+  function removeRow(button) {
+    const body = document.querySelector("#items-table tbody");
+    if (body.rows.length > 1) {
+      button.closest("tr").remove();
+    }
+  }
+</script>
+{% endblock %}

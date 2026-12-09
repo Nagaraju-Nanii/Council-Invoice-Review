@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="hero">
+  <h1>Council Invoice Review</h1>
+  <p>Upload an invoice, inspect extracted fields, and review validation findings before making a payment decision.</p>
+</section>
+
+{% if error %}
+<div class="banner banner-error"><strong>Could not process the file.</strong><br>{{ error }}</div>
+{% endif %}
+
+<section class="card">
+  <h2>1. Choose an invoice</h2>
+  <form method="post" action="{{ url_for('upload') }}" enctype="multipart/form-data" class="upload-form">
+    <input type="file" name="invoice" accept=".pdf,.png,.jpg,.jpeg,.tif,.tiff" required>
+    <button type="submit">Analyse invoice</button>
+  </form>
+  <p class="muted">PDF, PNG, JPG/JPEG or TIFF, maximum {{ max_mb }} MB. Scanned documents need Tesseract OCR installed.</p>
+</section>
+
+<section class="card policy">
+  <h2>Decision policy</h2>
+  <p><strong>Hold</strong> — duplicate or financial/date validation failure.</p>
+  <p><strong>Human review</strong> — missing, uncertain or unverified information.</p>
+  <p><strong>No detected arithmetic issue</strong> — checks passed, but an authorized clerk must still decide.</p>
+  <p class="muted">Extraction uses text patterns and OCR, not a trained or verified invoice AI model.</p>
+</section>
+
+<section class="card">
+  <h2>Recent reviews</h2>
+  {% if reviews %}
+  <table>
+    <thead>
+      <tr><th>Reviewed at</th><th>File</th><th>Vendor</th><th>Invoice number</th><th>Total</th><th>Status</th></tr>
+    </thead>
+    <tbody>
+      {% for review in reviews %}
+      <tr>
+        <td>{{ review.reviewed_at }}</td>
+        <td>{{ review.filename }}</td>
+        <td>{{ review.vendor or "—" }}</td>
+        <td>{{ review.invoice_number or "—" }}</td>
+        <td>{{ review.total or "—" }}</td>
+        <td><span class="pill pill-{{ review.status|lower|replace(' ', '-') }}">{{ review.status }}</span></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p><a href="{{ url_for('history') }}">View full review history</a></p>
+  {% else %}
+  <p class="muted">No review records yet.</p>
+  {% endif %}
+</section>
+{% endblock %}

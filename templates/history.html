@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Review history — Council Invoice Review{% endblock %}
+{% block content %}
+<h1>Review history</h1>
+
+{% if recorded %}
+<div class="banner banner-ok">Review #{{ recorded }} recorded in the local audit history. No invoice was approved and no payment was initiated.</div>
+{% endif %}
+
+<p class="muted">The 50 most recent records, newest first. Data is stored in a local SQLite database.</p>
+
+{% if reviews %}
+<table>
+  <thead>
+    <tr><th>#</th><th>Reviewed at</th><th>File</th><th>Vendor</th><th>Invoice no.</th><th>Total</th><th>Status</th><th>Findings</th></tr>
+  </thead>
+  <tbody>
+    {% for review in reviews %}
+    {% set issues = review.issues_json|issues %}
+    <tr>
+      <td>{{ review.id }}</td>
+      <td>{{ review.reviewed_at }}</td>
+      <td>{{ review.filename }}</td>
+      <td>{{ review.vendor or "—" }}</td>
+      <td>{{ review.invoice_number or "—" }}</td>
+      <td>{{ review.total or "—" }}</td>
+      <td><span class="pill pill-{{ review.status|lower|replace(' ', '-') }}">{{ review.status }}</span></td>
+      <td>
+        {% if issues.blockers %}<strong class="text-error">Blockers:</strong> {{ issues.blockers|join("; ") }}<br>{% endif %}
+        {% if issues.review_flags %}<strong class="text-warn">Flags:</strong> {{ issues.review_flags|join("; ") }}{% endif %}
+        {% if not issues.blockers and not issues.review_flags %}<span class="muted">None configured</span>{% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p>No review records yet. <a href="{{ url_for('index') }}">Upload an invoice</a>.</p>
+{% endif %}
+{% endblock %}
