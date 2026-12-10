@@ -273,5 +273,6 @@ For me, AI was a development aid, not a substitute for responsibility for the fi
 
 ## Demo: <link to a 3–5 minute video>
 
-**Demo video:** Add your 3–5 minute video link here before submitting.
+## Demo Video
+[Watch the Council Invoice Review Demo](https://drive.google.com/file/d/1xoh7GX0onxDuxJVBdYnmhMZDuJ_TXOSK/view?usp=sharing)
 
