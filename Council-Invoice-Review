@@ -1,0 +1,137 @@
+import json, random, shutil
+from pathlib import Path
+from reportlab.lib.pagesizes import A4
+from reportlab.pdfgen import canvas
+from PIL import Image, ImageDraw, ImageFont, ImageFilter
+
+OUT = Path(__file__).parent / "test_invoices"
+H = A4[1]
+
+def pdf(name, lines, table=None):
+    """lines: list of (x, text, size, bold). Each is drawn on its own row."""
+    c = canvas.Canvas(str(OUT / name), pagesize=A4)
+    y = H - 60
+    for item in lines:
+        if isinstance(item, str):
+            item = (50, item, 11, False)
+        x, text, size, bold = item
+        c.setFont("Helvetica-Bold" if bold else "Helvetica", size)
+        if isinstance(text, tuple):          # two-column row: label at x, value at x2
+            c.drawString(x, y, text[0]); c.drawString(text[2], y, text[1])
+        else:
+            c.drawString(x, y, text)
+        y -= 18 if size <= 12 else 26
+    c.save()
+
+# 01 clean
+pdf("01_clean_northwind.pdf", [
+    (50, "Northwind Office Supplies Ltd", 16, True),
+    "Invoice Number: NW-2026-0412",
+    "Invoice Date: 14/03/2026",
+    "Due Date: 13/04/2026", "",
+    "Qty Description Unit Price Line Total",
+    "10 A4 Paper Ream 4.50 45.00",
+    "2 Toner Cartridge 62.50 125.00", "",
+    "Subtotal: 170.00", "VAT: 34.00", "Total: 204.00"])
+
+# 02 arithmetic error (transposed digits: should be 960.00)
+pdf("02_arithmetic_error.pdf", [
+    (50, "Brightway Cleaning Services", 16, True),
+    "Invoice Number: BCS-8841",
+    "Invoice Date: 02/02/2026", "Due Date: 02/03/2026", "",
+    "8 Monthly office clean 100.00 800.00", "",
+    "Subtotal: 800.00", "VAT: 160.00", "Total: 690.00"])
+
+# 03 business duplicate of 01: different layout, vendor in CAPS, number lower-case + spaces
+pdf("03_business_duplicate.pdf", [
+    (50, "NORTHWIND OFFICE SUPPLIES LTD", 14, True),
+    "Vendor: NORTHWIND  OFFICE SUPPLIES LTD",
+    "Invoice No: nw-2026-0412",
+    "Date: 2026-03-14", "",
+    "Subtotal: 170.00", "VAT: 34.00", "Grand Total: 204.00"])
+
+# 04 messy: percent in tax label, trailing currency code, GBP symbol, labels in columns
+pdf("04_messy_labels_and_currency.pdf", [
+    (50, "Harbour Freight & Logistics Ltd", 16, True),
+    (50, ("Invoice Number", "HFL/7781", 200), 11, False),
+    (50, ("Invoice Date", "5 March 2026", 200), 11, False), "",
+    "3 Pallet haulage Leeds-Dover 411.67 1,235.01", "",
+    "Subtotal: 1,235.01",
+    "VAT (20%): 247.00",
+    "Total Due: \u00a3 1,482.01 GBP"])
+
+# 05 messy: letterhead, EU number format, ambiguous date
+pdf("05_eu_format_letterhead.pdf", [
+    (50, "TAX INVOICE", 18, True),
+    (50, "Stadtwerke Beispiel GmbH", 14, True),
+    "Hauptstrasse 12, 10115 Berlin",
+    "Invoice Number: SW-2026-1190",
+    "Invoice Date: 03/04/2026", "",
+    "Subtotal: 1.250,00", "VAT: 237,50", "Total: 1.487,50"])
+
+# 07 future-dated typo (2062 instead of 2026)
+pdf("07_future_date_typo.pdf", [
+    (50, "Greenfield Landscaping Co", 16, True),
+    "Invoice Number: GL-0093",
+    "Invoice Date: 14/03/2062", "",
+    "1 Spring grounds maintenance 600.00 600.00", "",
+    "Subtotal: 600.00", "VAT: 120.00", "Total: 720.00"])
+
+# 08 possible duplicate: same vendor + total as 01, different invoice number
+pdf("08_possible_duplicate.pdf", [
+    (50, "Northwind Office Supplies Ltd", 16, True),
+    "Invoice Number: NW-2026-0431",
+    "Invoice Date: 28/03/2026", "",
+    "Subtotal: 170.00", "VAT: 34.00", "Total: 204.00"])
+
+# 09 missing fields: 'Ref' instead of invoice no, 'Balance payable' instead of total
+pdf("09_missing_fields.pdf", [
+    (50, "Lakeside Catering", 16, True),
+    "Ref: 5521",
+    "Date: 01/04/2026", "",
+    "Buffet lunch x 20", "",
+    "Balance payable 320.00"])
+
+# 10 discount line: arithmetically VALID but subtotal + tax != total
+pdf("10_valid_with_discount.pdf", [
+    (50, "Pennine Print & Design", 16, True),
+    "Invoice Number: PPD-3307",
+    "Invoice Date: 20/03/2026", "Due Date: 19/04/2026", "",
+    "Subtotal: 500.00", "Discount: -50.00", "VAT: 90.00", "Total: 540.00"])
+
+# 11 exact duplicate of 01 under a new filename
+shutil.copy(OUT / "01_clean_northwind.pdf", OUT / "11_exact_duplicate_of_01.pdf")
+
+# 06 scanned PNG (rasterised, skewed, noisy) of a clean invoice
+img = Image.new("RGB", (1240, 1000), "white"); d = ImageDraw.Draw(img)
+f = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 30)
+fb = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 40)
+rows = [("Oakley Fire Safety Ltd", fb), ("Invoice Number: OFS-2026-077", f),
+        ("Invoice Date: 09/03/2026", f), ("Due Date: 08/04/2026", f), ("", f),
+        ("Subtotal: 380.00", f), ("VAT: 76.00", f), ("Total: 456.00", f)]
+y = 70
+for t, ft in rows:
+    d.text((80, y), t, fill=(40, 40, 40), font=ft); y += 70
+img = img.rotate(1.8, expand=True, fillcolor="white", resample=Image.BICUBIC)
+random.seed(4); px = img.load()
+for _ in range(14000):
+    x, yy = random.randrange(img.width), random.randrange(img.height)
+    g = random.randrange(90, 200); px[x, yy] = (g, g, g)
+img = img.filter(ImageFilter.GaussianBlur(1.1))
+img.save(OUT / "06_scanned_skewed.png")
+
+truth = {
+ "01_clean_northwind.pdf": dict(vendor="Northwind Office Supplies Ltd", invoice_number="NW-2026-0412", invoice_date="14/03/2026", subtotal="170.00", tax="34.00", total="204.00", expect="No blockers; HUMAN REVIEW (no PO/vendor master)"),
+ "02_arithmetic_error.pdf": dict(vendor="Brightway Cleaning Services", invoice_number="BCS-8841", invoice_date="02/02/2026", subtotal="800.00", tax="160.00", total="690.00", expect="HOLD (800+160 != 690)"),
+ "03_business_duplicate.pdf": dict(vendor="NORTHWIND OFFICE SUPPLIES LTD", invoice_number="nw-2026-0412", invoice_date="2026-03-14", subtotal="170.00", tax="34.00", total="204.00", expect="BUSINESS DUPLICATE of 01"),
+ "04_messy_labels_and_currency.pdf": dict(vendor="Harbour Freight & Logistics Ltd", invoice_number="HFL/7781", invoice_date="5 March 2026", subtotal="1235.01", tax="247.00", total="1482.01", expect="Extract all fields; currency GBP"),
+ "05_eu_format_letterhead.pdf": dict(vendor="Stadtwerke Beispiel GmbH", invoice_number="SW-2026-1190", invoice_date="03/04/2026", subtotal="1250.00", tax="237.50", total="1487.50", expect="Extract all; EU decimals; date ambiguous"),
+ "06_scanned_skewed.png": dict(vendor="Oakley Fire Safety Ltd", invoice_number="OFS-2026-077", invoice_date="09/03/2026", subtotal="380.00", tax="76.00", total="456.00", expect="OCR should recover all fields"),
+ "07_future_date_typo.pdf": dict(vendor="Greenfield Landscaping Co", invoice_number="GL-0093", invoice_date="14/03/2062", subtotal="600.00", tax="120.00", total="720.00", expect="HOLD (future date)"),
+ "08_possible_duplicate.pdf": dict(vendor="Northwind Office Supplies Ltd", invoice_number="NW-2026-0431", invoice_date="28/03/2026", subtotal="170.00", tax="34.00", total="204.00", expect="POSSIBLE DUPLICATE of 01"),
+ "09_missing_fields.pdf": dict(vendor="Lakeside Catering", invoice_number=None, invoice_date="01/04/2026", subtotal=None, tax=None, total="320.00", expect="HUMAN REVIEW (invoice number missing)"),
+ "10_valid_with_discount.pdf": dict(vendor="Pennine Print & Design", invoice_number="PPD-3307", invoice_date="20/03/2026", subtotal="500.00", tax="90.00", total="540.00", expect="Should NOT be HOLD (500-50+90=540 is correct)"),
+ "11_exact_duplicate_of_01.pdf": dict(vendor="Northwind Office Supplies Ltd", invoice_number="NW-2026-0412", invoice_date="14/03/2026", subtotal="170.00", tax="34.00", total="204.00", expect="EXACT DUPLICATE of 01"),
+}
+(Path(__file__).parent / "truth.json").write_text(json.dumps(truth, indent=1))
+print(len(truth), "invoices written")
