@@ -17,6 +17,16 @@ DB_PATH = APP_DIR / "invoice_reviews.sqlite3"
 MAX_FILE_MB = 15
 ALLOWED_EXTENSIONS = {"pdf", "png", "jpg", "jpeg", "tif", "tiff"}
 
+# Batch-processing limits (configurable safeguards).
+MAX_BATCH_FILES = 20
+MAX_BATCH_TOTAL_MB = 100
+
+# Duplicate classification labels.
+DUPLICATE_UNIQUE = "UNIQUE"
+DUPLICATE_EXACT = "EXACT DUPLICATE"
+DUPLICATE_BUSINESS = "BUSINESS DUPLICATE"
+DUPLICATE_POSSIBLE = "POSSIBLE DUPLICATE"
+
 # ---------------------------- Storage -------------------------------------
 
 
@@ -25,6 +35,10 @@ def db_connect():
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA foreign_keys = ON")
     return con
+
+
+def _column_exists(con: sqlite3.Connection, table: str, column: str) -> bool:
+    return any(row[1] == column for row in con.execute(f"PRAGMA table_info({table})"))
 
 
 def init_db():
@@ -48,8 +62,20 @@ def init_db():
                 reviewed_at TEXT NOT NULL
             )
         """)
+        # Safe schema upgrade for bulk/batch processing. Existing databases are
+        # altered in place; no data is deleted or recreated.
+        for column, definition in (
+            ("batch_id", "TEXT"),
+            ("uploaded_at", "TEXT"),
+            ("duplicate_type", "TEXT DEFAULT 'UNIQUE'"),
+            ("duplicate_reference", "TEXT DEFAULT ''"),
+            ("processing_error", "TEXT DEFAULT ''"),
+        ):
+            if not _column_exists(con, "invoice_reviews", column):
+                con.execute(f"ALTER TABLE invoice_reviews ADD COLUMN {column} {definition}")
         con.execute("CREATE INDEX IF NOT EXISTS idx_invoice_key ON invoice_reviews(vendor, invoice_number)")
         con.execute("CREATE INDEX IF NOT EXISTS idx_file_hash ON invoice_reviews(file_sha256)")
+        con.execute("CREATE INDEX IF NOT EXISTS idx_batch_id ON invoice_reviews(batch_id)")
 
 
 # ---------------------------- Extraction ----------------------------------
@@ -78,6 +104,55 @@ def extract_text(filename: str, raw: bytes) -> tuple[str, str]:
     else:
         pieces.append(run_ocr(Image.open(io.BytesIO(raw)).convert("RGB")))
     return "\n".join(pieces).strip(), hashlib.sha256(raw).hexdigest()
+
+
+def extract_invoice(filename: str, raw: bytes) -> dict:
+    """Extract text, invoice fields, line items and SHA-256 hash from one file.
+
+    Reused by both the single-upload and batch-processing flows. Raises
+    ValueError for empty, invalid, oversized or unreadable files. Does NOT touch
+    the database, so the caller controls when (and whether) a record is saved.
+    """
+    filename = (filename or "").strip()
+    if not filename:
+        raise ValueError("No file was supplied.")
+
+    suffix = Path(filename).suffix.lower().lstrip(".")
+    if suffix not in ALLOWED_EXTENSIONS:
+        raise ValueError(
+            "Unsupported file type. Allowed: " + ", ".join(sorted(ALLOWED_EXTENSIONS))
+        )
+
+    if not raw:
+        raise ValueError("The uploaded file is empty.")
+    if len(raw) > MAX_FILE_MB * 1024 * 1024:
+        raise ValueError(f"File exceeds the {MAX_FILE_MB} MB limit.")
+
+    try:
+        text, file_hash = extract_text(filename, raw)
+    except Exception as exc:
+        raise ValueError(f"Could not read this file: {exc}") from exc
+
+    if not text:
+        raise ValueError("No readable text was found. Try a clearer scan or a searchable PDF.")
+
+    fields = extract_fields(text)
+    return {
+        "filename": filename,
+        "sha256": file_hash,
+        "text": text,
+        "fields": {
+            "vendor": fields["vendor"],
+            "invoice_number": fields["invoice_number"],
+            "invoice_date": fields["invoice_date"],
+            "due_date": fields["due_date"],
+            "currency": fields["currency"],
+            "subtotal": fields["subtotal"] or None,
+            "tax": fields["tax"] or None,
+            "total": fields["total"] or None,
+        },
+        "line_items": fields["items"],
+    }
 
 
 def parse_money(value: str) -> Decimal | None:
@@ -282,6 +357,228 @@ def lookup_duplicates(file_hash: str, vendor: str, invoice_number: str) -> tuple
                 (vendor, invoice_number),
             ).fetchone() is not None
     return same_file, same_invoice
+
+
+# ---------------------------- Duplicate detection ---------------------------
+
+
+def normalize_value(value) -> str:
+    """Normalize a value for duplicate comparison.
+
+    Collapses whitespace, trims, and lower-cases. Missing/empty values become
+    an empty string so they are never mistaken for a real match.
+    """
+    if value is None:
+        return ""
+    return " ".join(str(value).split()).strip().lower()
+
+
+def _money_decimal(value):
+    try:
+        return money(value)
+    except Exception:
+        return None
+
+
+def find_historical_duplicate(file_hash: str, vendor: str, invoice_number: str):
+    """Return (record, match_type) for a previously saved invoice, or None.
+
+    match_type is "file" for an identical PDF (SHA-256) or "business" for the
+    same normalized vendor name and invoice number. Missing vendor or invoice
+    number is never treated as a valid business match.
+    """
+    with db_connect() as con:
+        row = con.execute(
+            "SELECT * FROM invoice_reviews WHERE file_sha256 = ? LIMIT 1", (file_hash,)
+        ).fetchone()
+        if row is not None:
+            return dict(row), "file"
+
+        norm_vendor = normalize_value(vendor)
+        norm_number = normalize_value(invoice_number)
+        if not norm_vendor or not norm_number:
+            return None
+
+        rows = con.execute(
+            "SELECT * FROM invoice_reviews WHERE vendor IS NOT NULL AND invoice_number IS NOT NULL"
+        ).fetchall()
+        for row in rows:
+            if (
+                normalize_value(row["vendor"]) == norm_vendor
+                and normalize_value(row["invoice_number"]) == norm_number
+            ):
+                return dict(row), "business"
+    return None
+
+
+def detect_batch_duplicates(processed: list[dict], historical: list[dict]) -> list[dict]:
+    """Classify every successfully processed invoice in a batch.
+
+    `processed` is the list of per-file result dicts (failed entries carry an
+    "error" key and are skipped for duplicate purposes). `historical` is the
+    list of previously saved review records.
+
+    Returns a parallel list of classification dicts:
+        {"type", "reference", "reason", "duplicate_of"}
+
+    Relationships are reported once only: within a group of duplicates the
+    first-seen file is treated as the original and later files reference it.
+    """
+    precedence = {
+        DUPLICATE_UNIQUE: 0,
+        DUPLICATE_POSSIBLE: 1,
+        DUPLICATE_BUSINESS: 2,
+        DUPLICATE_EXACT: 3,
+    }
+
+    classifications = [
+        {
+            "type": DUPLICATE_UNIQUE,
+            "reference": "",
+            "reason": "No duplicate detected.",
+            "duplicate_of": None,
+        }
+        for _ in processed
+    ]
+
+    def _better(current: str, candidate: str) -> bool:
+        return precedence[candidate] > precedence[current]
+
+    def _duplicate_of(rec: dict, record_id: int | None, original_index: int | None = None) -> dict | None:
+        return {
+            "filename": rec.get("filename"),
+            "vendor": rec.get("fields", {}).get("vendor"),
+            "invoice_number": rec.get("fields", {}).get("invoice_number"),
+            "invoice_date": rec.get("fields", {}).get("invoice_date"),
+            "total": rec.get("fields", {}).get("total"),
+            "record_id": record_id,
+            "original_index": original_index,
+        }
+
+    def mark(index: int, dtype: str, reason: str, reference: str, duplicate_of: dict | None) -> None:
+        if _better(classifications[index]["type"], dtype):
+            classifications[index] = {
+                "type": dtype,
+                "reference": reference,
+                "reason": reason,
+                "duplicate_of": duplicate_of,
+            }
+
+    # Only successfully extracted invoices participate in duplicate detection.
+    valid_indices = [i for i, rec in enumerate(processed) if not rec.get("error")]
+
+    # --- A. Exact file duplicates within the batch (SHA-256) -----------------
+    hash_groups: dict[str, list[int]] = {}
+    for i in valid_indices:
+        hash_groups.setdefault(processed[i]["sha256"], []).append(i)
+    for indices in hash_groups.values():
+        if len(indices) > 1:
+            original = indices[0]
+            for dup in indices[1:]:
+                rec = processed[dup]
+                orig = processed[original]
+                mark(
+                    dup,
+                    DUPLICATE_EXACT,
+                    "Identical PDF content (SHA-256 hashes match) with "
+                    f"'{orig['filename']}'.",
+                    orig["filename"],
+                    _duplicate_of(orig, None, original_index=original),
+                )
+
+    # --- B. Business-level duplicates within the batch -----------------------
+    business_groups: dict[tuple[str, str], list[int]] = {}
+    for i in valid_indices:
+        fields = processed[i]["fields"]
+        vendor = normalize_value(fields.get("vendor"))
+        number = normalize_value(fields.get("invoice_number"))
+        if vendor and number:
+            business_groups.setdefault((vendor, number), []).append(i)
+    for indices in business_groups.values():
+        if len(indices) > 1:
+            original = indices[0]
+            for dup in indices[1:]:
+                rec = processed[dup]
+                orig = processed[original]
+                mark(
+                    dup,
+                    DUPLICATE_BUSINESS,
+                    "Same normalized vendor name and invoice number as "
+                    f"'{orig['filename']}'.",
+                    orig["filename"],
+                    _duplicate_of(orig, None, original_index=original),
+                )
+
+    # --- C/D. Duplicates against previously saved historical records ---------
+    for i in valid_indices:
+        rec = processed[i]
+        match = find_historical_duplicate(
+            rec["sha256"], rec["fields"].get("vendor"), rec["fields"].get("invoice_number")
+        )
+        if match is None:
+            continue
+        record, match_type = match
+        if match_type == "file":
+            mark(
+                i,
+                DUPLICATE_EXACT,
+                "Identical PDF content (SHA-256 hash matches a previously "
+                f"recorded file '{record['filename']}').",
+                record["filename"],
+                _duplicate_of(rec, record["id"]),
+            )
+        else:
+            mark(
+                i,
+                DUPLICATE_BUSINESS,
+                "Same normalized vendor name and invoice number as a previously "
+                f"recorded invoice '{record['filename']}'.",
+                record["filename"],
+                _duplicate_of(rec, record["id"]),
+            )
+
+    # --- Possible duplicates (conservative, manual verification) -------------
+    # Same normalized vendor and same non-zero total, but the invoice numbers
+    # differ or one is missing. Amounts/vendor names alone are never enough for
+    # an automatic business-duplicate classification, so this is flagged as
+    # POSSIBLE DUPLICATE and requires human review.
+    for x in range(len(valid_indices)):
+        ix = valid_indices[x]
+        rx = processed[ix]
+        if rx.get("error"):
+            continue
+        fx = rx["fields"]
+        vx = normalize_value(fx.get("vendor"))
+        tx = _money_decimal(fx.get("total"))
+        nx = normalize_value(fx.get("invoice_number"))
+        if not vx or tx is None or tx <= 0:
+            continue
+        for y in range(x + 1, len(valid_indices)):
+            iy = valid_indices[y]
+            ry = processed[iy]
+            if ry.get("error"):
+                continue
+            fy = ry["fields"]
+            vy = normalize_value(fy.get("vendor"))
+            ty = _money_decimal(fy.get("total"))
+            ny = normalize_value(fy.get("invoice_number"))
+            if not vy or ty is None or ty <= 0:
+                continue
+            if vx != vy or tx != ty:
+                continue
+            # Numbers must actually differ (or one missing) to flag as possible.
+            if nx and ny and nx == ny:
+                continue
+            mark(
+                iy,
+                DUPLICATE_POSSIBLE,
+                f"Same vendor and total amount as '{rx['filename']}', but the "
+                "invoice numbers differ or one is missing. Verify manually.",
+                rx["filename"],
+                _duplicate_of(rx, None, original_index=ix),
+            )
+
+    return classifications
 
 
 def save_review(file_hash: str, filename: str, data: dict, status: str, blockers: list[str], flags: list[str], confirmed: bool) -> int:

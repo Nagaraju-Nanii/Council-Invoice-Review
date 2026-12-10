@@ -1,0 +1,223 @@
+{% extends "base.html" %}
+{% block title %}Batch Results — Council Invoice Review{% endblock %}
+{% block content %}
+<h1>Batch Processing Results</h1>
+<p class="muted">Batch ID: <code>{{ job.batch_id }}</code> &nbsp;|&nbsp; Status:
+  <span class="pill pill-{{ job.status|lower }}">{{ job.status }}</span>
+</p>
+
+{% if job.status == "processing" %}
+<div class="card">
+  <h2>Processing</h2>
+  <p>Your invoices are being extracted and checked for duplicates. This page updates automatically.</p>
+  <div class="progress" role="progressbar" aria-label="Batch processing progress"></div>
+  <p class="muted" id="progress-text">Processing&hellip;</p>
+</div>
+<script>
+  (function () {
+    const total = {{ job.total_files }};
+    const url = "{{ url_for('batch_progress', batch_id=job.batch_id) }}";
+    function poll() {
+      fetch(url)
+        .then((r) => r.json())
+        .then((data) => {
+          const text = document.getElementById("progress-text");
+          const bar = document.querySelector(".progress");
+          const processed = data.processed_files || 0;
+          const pct = total ? Math.round((processed / total) * 100) : 0;
+          if (bar) {
+            bar.style.width = pct + "%";
+            bar.setAttribute("aria-valuenow", processed);
+          }
+          if (text) {
+            text.textContent = `Processed ${processed} of ${total} files (${data.successful_files} succeeded, ${data.failed_files} failed).`;
+          }
+          if (data.status === "done" || data.status === "failed") {
+            if (text) text.textContent = "Processing complete. Refreshing…";
+            setTimeout(() => { location.reload(); }, 600);
+            return;
+          }
+          setTimeout(poll, 1000);
+        })
+        .catch(() => setTimeout(poll, 1000));
+    }
+    poll();
+  })();
+</script>
+<style>
+  .progress { background: #eef3f6; border: 1px solid var(--line); border-radius: 6px; height: 24px; width: 100%; margin-top: 0.5rem; }
+  .progress::before { content: ""; display: block; background: var(--brand); height: 100%; width: 0%; border-radius: 6px; transition: width 0.3s; }
+</style>
+{% endif %}
+{% if job.status != "processing" %}
+<div class="card summary-cards">
+  <h2>Batch Summary</h2>
+  <div class="grid grid-5">
+    <div class="stat">
+      <div class="stat-value">{{ job.summary.total }}</div>
+      <div class="stat-label">Total Uploaded</div>
+    </div>
+    <div class="stat">
+      <div class="stat-value">{{ job.summary.successful }}</div>
+      <div class="stat-label">Successfully Processed</div>
+    </div>
+    <div class="stat">
+      <div class="stat-value">{{ job.summary.failed }}</div>
+      <div class="stat-label">Failed</div>
+    </div>
+    <div class="stat">
+      <div class="stat-value">{{ job.summary.unique }}</div>
+      <div class="stat-label">Unique Invoices</div>
+    </div>
+    <div class="stat">
+      <div class="stat-value">{{ job.summary.exact_duplicates }}</div>
+      <div class="stat-label">Exact Duplicates</div>
+    </div>
+    <div class="stat">
+      <div class="stat-value">{{ job.summary.business_duplicates }}</div>
+      <div class="stat-label">Business Duplicates</div>
+    </div>
+    <div class="stat">
+      <div class="stat-value">{{ job.summary.possible_duplicates }}</div>
+      <div class="stat-label">Possible Duplicates</div>
+    </div>
+    <div class="stat">
+      <div class="stat-value">{{ job.summary.review_required }}</div>
+      <div class="stat-label">Requires Human Review</div>
+    </div>
+  </div>
+</div>
+
+{% if job.error %}
+<div class="banner banner-error"><strong>Batch processing failed.</strong> {{ job.error }}</div>
+{% endif %}
+
+<section class="card">
+  <h2>Results</h2>
+  <div class="toolbar">
+    <div class="filters">
+      <a href="{{ url_for('batch_results', batch_id=job.batch_id) }}" class="filter-btn filter-all{{ ' active' if job.active_filter == 'all' else '' }}">All invoices</a>
+      <a href="{{ url_for('batch_results', batch_id=job.batch_id, filter='unique') }}" class="filter-btn filter-unique{{ ' active' if job.active_filter == 'unique' else '' }}">Unique</a>
+      <a href="{{ url_for('batch_results', batch_id=job.batch_id, filter='exact') }}" class="filter-btn filter-exact{{ ' active' if job.active_filter == 'exact' else '' }}">Exact duplicates</a>
+      <a href="{{ url_for('batch_results', batch_id=job.batch_id, filter='business') }}" class="filter-btn filter-business{{ ' active' if job.active_filter == 'business' else '' }}">Business duplicates</a>
+      <a href="{{ url_for('batch_results', batch_id=job.batch_id, filter='possible') }}" class="filter-btn filter-possible{{ ' active' if job.active_filter == 'possible' else '' }}">Possible duplicates</a>
+      <a href="{{ url_for('batch_results', batch_id=job.batch_id, filter='failed') }}" class="filter-btn filter-failed{{ ' active' if job.active_filter == 'failed' else '' }}">Processing failures</a>
+      <a href="{{ url_for('batch_results', batch_id=job.batch_id, filter='hold') }}" class="filter-btn filter-hold{{ ' active' if job.active_filter == 'hold' else '' }}">HOLD</a>
+      <a href="{{ url_for('batch_results', batch_id=job.batch_id, filter='human') }}" class="filter-btn filter-human{{ ' active' if job.active_filter == 'human' else '' }}">Human review required</a>
+    </div>
+    <div class="search">
+      <input type="search" id="batch-search" placeholder="Search filename, vendor, invoice number…">
+    </div>
+  </div>
+  <table id="batch-table">
+    <thead>
+      <tr>
+        <th>#</th><th>Filename</th><th>Vendor</th><th>Invoice Number</th><th>Date</th><th>Total</th>
+        <th>Duplicate Status</th><th>Review Status</th><th>Action</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for result in job.results %}
+      {% set classification = result.duplicate or {} %}
+      <tr class="batch-row" data-index="{{ loop.index0 }}">
+        <td>{{ loop.index }}</td>
+        <td>{{ result.filename }}</td>
+        <td>{{ result.fields.vendor or '—' }}</td>
+        <td>{{ result.fields.invoice_number or '—' }}</td>
+        <td>{{ result.fields.invoice_date or '—' }}</td>
+        <td>{{ result.fields.total or '—' }}</td>
+        <td>
+          {% if result.error %}
+          <span class="pill pill-error">Error</span>
+          {% elif classification.type == 'EXACT DUPLICATE' %}
+          <span class="pill pill-exact">Exact Duplicate</span>
+          {% elif classification.type == 'BUSINESS DUPLICATE' %}
+          <span class="pill pill-business">Business Duplicate</span>
+          {% elif classification.type == 'POSSIBLE DUPLICATE' %}
+          <span class="pill pill-possible">Possible Duplicate</span>
+          {% else %}
+          <span class="pill pill-unique">Unique</span>
+          {% endif %}
+        </td>
+        <td>
+          {% if result.error %}<span class="pill pill-error">Failed</span>
+          {% else %}<span class="pill pill-{{ result.status|lower|replace(' ', '-') }}">{{ result.status }}</span>{% endif %}
+        </td>
+        <td>
+          {% if result.error %}
+          <button class="link text-error" disabled>Cannot open</button>
+          {% elif result.review_id %}
+          <a href="{{ url_for('batch_review', batch_id=job.batch_id, review_id=result.review_id) }}" class="button-link">Open</a>
+          {% else %}<button class="link" disabled>—</button>{% endif %}
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="9" class="muted">No invoices match this filter.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+{% if job.results %}
+<section class="card">
+  <h2>Duplicate Details</h2>
+  <p class="muted">Relationships identified during duplicate detection.</p>
+  <table>
+    <thead>
+      <tr><th>File</th><th>Type</th><th>Duplicate of</th><th>Reason</th></tr>
+    </thead>
+    <tbody>
+      {% for result in job.results %}
+      {% set classification = result.duplicate or {} %}
+      {% if not result.error and classification.type != 'UNIQUE' %}
+      {% set orig_idx = classification.duplicate_of.original_index if classification.duplicate_of and classification.duplicate_of.original_index is not none else loop.index0 %}
+      <tr>
+        <td>{{ result.filename }}</td>
+        <td><span class="pill pill-{{ classification.type|lower|replace(' ', '-') }}">{{ classification.type }}</span></td>
+        <td>{{ classification.duplicate_of.filename if classification.duplicate_of else '—' }}
+          {% if classification.duplicate_of and classification.duplicate_of.original_index is not none %}
+          &nbsp;<a href="{{ url_for('batch_compare', batch_id=job.batch_id, index_a=orig_idx, index_b=loop.index0) }}" class="button-link">Compare</a>
+          {% endif %}
+        </td>
+        <td>{{ classification.reason }}</td>
+      </tr>
+      {% endif %}
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+{% endif %}
+
+<p><a href="{{ url_for('history') }}">View full review history</a> &nbsp;|&nbsp; <a href="{{ url_for('index') }}">Upload more invoices</a></p>
+
+<script>
+  document.getElementById("batch-search").addEventListener("input", function () {
+    const term = this.value.toLowerCase();
+    document.querySelectorAll("#batch-table tbody tr.batch-row").forEach(function (row) {
+      const text = row.textContent.toLowerCase();
+      row.style.display = text.includes(term) ? "" : "none";
+    });
+  });
+</script>
+<style>
+  .summary-cards .grid-5 { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 0.75rem; }
+  .stat { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 0.75rem; text-align: center; }
+  .stat-value { font-size: 1.5rem; font-weight: 700; color: var(--brand); }
+  .stat-label { font-size: 0.8rem; color: var(--muted); margin-top: 0.2rem; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-bottom: 0.75rem; }
+  .filters { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+  .filter-btn { padding: 0.25rem 0.6rem; border-radius: 6px; border: 1px solid var(--line); background: #fff; color: var(--ink); text-decoration: none; font-size: 0.85rem; }
+  .filter-btn.active { background: var(--brand); color: #fff; border-color: var(--brand); }
+  .search { margin-left: auto; }
+  .search input { padding: 0.35rem 0.5rem; border: 1px solid var(--line); border-radius: 6px; font-size: 0.9rem; width: 260px; }
+  .pill-error { background: var(--error-bg); color: var(--error); }
+  .pill-exact { background: var(--error-bg); color: var(--error); }
+  .pill-business { background: var(--warn-bg); color: var(--warn); }
+  .pill-possible { background: #f3e5f5; color: #6a1b9a; }
+  .pill-unique { background: var(--ok-bg); color: var(--ok); }
+  .button-link { background: none; border: 0; color: var(--brand); text-decoration: underline; cursor: pointer; padding: 0; font: inherit; }
+  .button-link:hover { filter: brightness(1.1); }
+  table td input { min-width: 90px; }
+</style>
+{% endblock %}

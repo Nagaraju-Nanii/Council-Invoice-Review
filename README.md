@@ -72,21 +72,101 @@ A web-based invoice review prototype using:
 
 ### Main workflow
 
-1. Upload an invoice document.
-2. Extract available text and invoice information.
+1. Upload one or more invoice documents (PDF, PNG, JPG/JPEG, TIFF).
+2. Extract available text and invoice information from every file.
 3. Check relevant financial and date fields.
-4. Check for potential duplicate submissions.
-5. Display the review outcome.
+4. Check for potential duplicate submissions — within the batch and against previously saved records.
+5. Display the review outcome for each file in a consolidated batch dashboard.
 6. Store the review record so it can be viewed in the history page.
 
-### Review outcomes
+### Bulk Upload and Batch Processing
+
+You can select and upload multiple invoice documents at once using drag-and-drop or the file picker.
+
+Each invoice is processed independently, so one corrupted or unreadable file does not stop the others.
+
+After processing, a consolidated batch dashboard displays:
+
+- Summary of total uploaded, succeeded, failed, unique, exact duplicates, business duplicates, possible duplicates, and items requiring human review.
+- Results table showing filename, vendor, invoice number, date, total, duplicate status, review status, and an option to open individual invoices.
+- Filters for unique invoices, duplicates, failures, HOLD, and human review required.
+- Search by filename, vendor, or invoice number.
+- Duplicate comparison showing the original and duplicate side by side, including the reason for the match.
+
+### Duplicate Detection
+
+Duplicates are detected at two levels: within the current batch and against previously saved SQLite records.
+
+| Classification | Meaning |
+|---|---|
+| EXACT DUPLICATE | Identical PDF content (SHA-256 file hashes match), even if filenames differ. |
+| BUSINESS DUPLICATE | Same normalized vendor name and invoice number, even if PDF files differ. |
+| POSSIBLE DUPLICATE | Same vendor and total amount, but invoice numbers differ or one is missing — requires manual verification. |
+| UNIQUE | No duplicate detected. |
+
+Vendor names and invoice numbers are normalized (whitespace collapsed, case-insensitive) before comparison.
+
+Missing vendor names or invoice numbers are never treated as a valid match. Similar amounts or vendor names alone are never enough to classify an automatic duplicate.
+
+Duplicate relationships are reported once only, and duplicate files are never automatically deleted or discarded.
+
+### Review Outcomes
 
 | Outcome | Meaning |
-| --- | --- |
-| **HOLD** | A duplicate, or a financial/date validation failure, was detected. |
-| **HUMAN REVIEW REQUIRED** | Information is missing, uncertain, or needs verification. |
-| **No detected arithmetic issue** | The arithmetic checks did not find a problem. This does **not** mean the invoice has been officially approved. |
+|---|---|
+| HOLD | A duplicate, or a financial/date validation failure, was detected. |
+| HUMAN REVIEW REQUIRED | Information is missing, uncertain, or needs verification. |
+| No detected arithmetic issue | Arithmetic checks did not find a problem. This does not mean the invoice has been officially approved. |
 
+### Database
+
+Invoice records are stored in a local SQLite database (`invoice_reviews.sqlite3`).
+
+The schema was extended in place with a safe migration (no data is deleted or recreated) to support batch processing:
+
+- `batch_id` — associates invoices with a batch.
+- `uploaded_at` — when the invoice was uploaded.
+- `duplicate_type` — UNIQUE / EXACT DUPLICATE / BUSINESS DUPLICATE / POSSIBLE DUPLICATE.
+- `duplicate_reference` — the duplicate it references (filename).
+- `processing_error` — any error encountered while processing the file.
+
+Existing review records are preserved. All queries use parameterized SQL.
+
+### API
+
+The existing single-invoice endpoint `POST /api/extract` is preserved.
+
+A new bulk endpoint `POST /api/batch-extract` accepts multiple PDF files via `multipart/form-data` and returns a structured JSON response containing:
+
+- Batch ID.
+- Processing totals.
+- Extracted invoice fields.
+- Duplicate classifications.
+- Duplicate references.
+- Review statuses.
+
+### Testing
+
+Automated tests cover:
+
+- Single invoice upload.
+- Multiple unique invoices.
+- Identical PDFs with different filenames.
+- Business-level duplicates.
+- Duplicates against historical records.
+- Duplicates within a batch.
+- Mixed batches.
+- Corrupted PDFs alongside valid ones.
+- Unsupported file types.
+- Empty batches.
+- Missing vendor/invoice numbers.
+- Existing review and history functionality.
+
+Run the test suite using:
+
+```bash
+python -m pytest
+```
 ### How to run the project
 
 #### Prerequisites
@@ -195,4 +275,3 @@ For me, AI was a development aid, not a substitute for responsibility for the fi
 
 **Demo video:** Add your 3–5 minute video link here before submitting.
 
-**GitHub repository:** https://github.com/Nagaraju-Nanii/Council-Invoice-Review

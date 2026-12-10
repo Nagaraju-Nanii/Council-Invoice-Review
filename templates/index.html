@@ -2,20 +2,36 @@
 {% block content %}
 <section class="hero">
   <h1>Council Invoice Review</h1>
-  <p>Upload an invoice, inspect extracted fields, and review validation findings before making a payment decision.</p>
+  <p>Upload one or more invoices, inspect extracted fields, and review validation findings before making a payment decision.</p>
 </section>
 
 {% if error %}
-<div class="banner banner-error"><strong>Could not process the file.</strong><br>{{ error }}</div>
+<div class="banner banner-error"><strong>Could not process the upload.</strong><br>{{ error }}</div>
 {% endif %}
 
 <section class="card">
-  <h2>1. Choose an invoice</h2>
-  <form method="post" action="{{ url_for('upload') }}" enctype="multipart/form-data" class="upload-form">
-    <input type="file" name="invoice" accept=".pdf,.png,.jpg,.jpeg,.tif,.tiff" required>
-    <button type="submit">Analyse invoice</button>
+  <h2>1. Choose invoices</h2>
+  <form method="post" action="{{ url_for('batch_upload') }}" enctype="multipart/form-data" class="upload-form" id="batch-upload-form">
+    <div class="drop-zone" id="drop-zone">
+      <input type="file" name="invoice" id="file-input" accept=".pdf,.png,.jpg,.jpeg,.tif,.tiff" multiple>
+      <div class="drop-zone__prompt">
+        <span class="drop-zone__icon">📎</span>
+        <span>Drag &amp; drop invoice files here, or <strong>browse</strong> to select them</span>
+      </div>
+      <div class="drop-zone__hint">PDF, PNG, JPG/JPEG or TIFF &bull; maximum {{ max_batch_files }} files per batch &bull; {{ max_mb }} MB per file</div>
+    </div>
+
+    <div class="file-list" id="file-list">
+      <div class="file-list__empty">No files selected.</div>
+    </div>
+
+    <div class="upload-actions" id="upload-actions" style="display:none;">
+      <span class="selected-count" id="selected-count">0 files selected</span>
+      <button type="button" class="secondary" id="clear-files">Clear all</button>
+      <button type="submit">Analyse {{ 'this invoice' if false else 'selected invoices' }}</button>
+    </div>
   </form>
-  <p class="muted">PDF, PNG, JPG/JPEG or TIFF, maximum {{ max_mb }} MB. Scanned documents need Tesseract OCR installed.</p>
+  <p class="muted">Multiple invoices are processed independently. Duplicate detection compares every file against the others and against previously saved records.</p>
 </section>
 
 <section class="card policy">
@@ -51,4 +67,149 @@
   <p class="muted">No review records yet.</p>
   {% endif %}
 </section>
+
+<script>
+  (function () {
+    const dropZone = document.getElementById("drop-zone");
+    const fileInput = document.getElementById("file-input");
+    const fileList = document.getElementById("file-list");
+    const emptyMsg = fileList.querySelector(".file-list__empty");
+    const uploadActions = document.getElementById("upload-actions");
+    const selectedCount = document.getElementById("selected-count");
+    const clearBtn = document.getElementById("clear-files");
+    const form = document.getElementById("batch-upload-form");
+    const maxFiles = {{ max_batch_files }};
+
+    let files = []; // File objects
+
+    function updateUI() {
+      fileList.innerHTML = "";
+      if (files.length === 0) {
+        fileList.appendChild(emptyMsg.cloneNode(true));
+        uploadActions.style.display = "none";
+        selectedCount.textContent = "0 files selected";
+        return;
+      }
+      uploadActions.style.display = "flex";
+      selectedCount.textContent = files.length + " file" + (files.length === 1 ? "" : "s") + " selected";
+      files.forEach((file, index) => {
+        const item = document.createElement("div");
+        item.className = "file-item";
+        item.innerHTML = `
+          <span class="file-name" title="${escapeHtml(file.name)}">${escapeHtml(file.name)}</span>
+          <span class="file-size">(${formatSize(file.size)})</span>
+          <button type="button" class="link text-error" aria-label="Remove ${escapeHtml(file.name)}" onclick="window.__removeFile(${index})">Remove</button>`;
+        fileList.appendChild(item);
+      });
+    }
+
+    window.__removeFile = function (index) {
+      files.splice(index, 1);
+      syncInput();
+      updateUI();
+    };
+
+    clearBtn.addEventListener("click", function () {
+      files = [];
+      syncInput();
+      updateUI();
+    });
+
+    function syncInput() {
+      const dt = new DataTransfer();
+      files.forEach((f) => dt.items.add(f));
+      fileInput.files = dt.files;
+    }
+
+    function addFiles(fileArray) {
+      for (const f of fileArray) {
+        if (files.some((e) => e.name === f.name && e.size === f.size && e.lastModified === f.lastModified)) continue;
+        files.push(f);
+        if (files.length > maxFiles) {
+          files = files.slice(0, maxFiles);
+          break;
+        }
+      }
+      syncInput();
+      updateUI();
+    }
+
+    fileInput.addEventListener("change", function () {
+      addFiles(Array.from(this.files || []));
+    });
+
+    dropZone.addEventListener("click", function () {
+      fileInput.click();
+    });
+
+    dropZone.addEventListener("dragover", function (e) {
+      e.preventDefault();
+      dropZone.classList.add("drop-zone--dragover");
+    });
+    dropZone.addEventListener("dragleave", function () {
+      dropZone.classList.remove("drop-zone--dragover");
+    });
+    dropZone.addEventListener("drop", function (e) {
+      e.preventDefault();
+      dropZone.classList.remove("drop-zone--dragover");
+      addFiles(Array.from(e.dataTransfer.files || []));
+    });
+
+    form.addEventListener("submit", function (e) {
+      if (files.length === 0) {
+        e.preventDefault();
+        alert("Please select at least one invoice file.");
+        return false;
+      }
+      return true;
+    });
+
+    updateUI();
+  })();
+
+  function escapeHtml(text) {
+    const d = document.createElement("div");
+    d.textContent = text;
+    return d.innerHTML;
+  }
+
+  function formatSize(bytes) {
+    if (!bytes) return "0 B";
+    const k = 1024;
+    const sizes = ["B", "KB", "MB", "GB"];
+    const i = Math.floor(Math.log(bytes) / Math.log(k));
+    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + " " + sizes[i];
+  }
+</script>
+<style>
+  .drop-zone {
+    border: 2px dashed var(--line);
+    border-radius: 8px;
+    padding: 2rem 1rem;
+    text-align: center;
+    background: #fff;
+    cursor: pointer;
+    transition: border-color 0.2s, background 0.2s;
+  }
+  .drop-zone--dragover { border-color: var(--brand); background: #eef6fa; }
+  .drop-zone__prompt { display: flex; align-items: center; justify-content: center; gap: 0.5rem; font-size: 1rem; color: var(--ink); margin-bottom: 0.5rem; }
+  .drop-zone__icon { font-size: 1.4rem; }
+  .drop-zone__hint { color: var(--muted); font-size: 0.85rem; }
+  input[type="file"] { display: none; }
+
+  .file-list { margin-top: 1rem; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+  .file-list__empty { padding: 1rem; color: var(--muted); text-align: center; }
+  .file-item { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.6rem 0.9rem; border-bottom: 1px solid var(--line); }
+  .file-item:last-child { border-bottom: none; }
+  .file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px; }
+  .file-size { color: var(--muted); font-size: 0.85rem; white-space: nowrap; }
+
+  .upload-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin-top: 0.75rem; }
+  .selected-count { font-weight: 600; color: var(--brand); }
+
+  .summary-cards .grid-5 { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 0.75rem; }
+  .stat { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 0.75rem; text-align: center; }
+  .stat-value { font-size: 1.5rem; font-weight: 700; color: var(--brand); }
+  .stat-label { font-size: 0.8rem; color: var(--muted); margin-top: 0.2rem; }
+</style>
 {% endblock %}

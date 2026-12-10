@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% block title %}Duplicate Comparison — Council Invoice Review{% endblock %}
+{% block content %}
+<h1>Duplicate Comparison</h1>
+<p class="muted">Batch ID: <code>{{ job.batch_id }}</code></p>
+
+<div class="card">
+  <h2>Duplicate Detected</h2>
+  {% if classification.type == 'EXACT DUPLICATE' %}
+  <div class="banner banner-error"><strong>EXACT DUPLICATE</strong> — The PDF files are identical (SHA-256 hashes match).</div>
+  {% elif classification.type == 'BUSINESS DUPLICATE' %}
+  <div class="banner banner-warn"><strong>BUSINESS DUPLICATE</strong> — Same normalized vendor name and invoice number.</div>
+  {% elif classification.type == 'POSSIBLE DUPLICATE' %}
+  <div class="banner banner-warn"><strong>POSSIBLE DUPLICATE</strong> — Similar invoice details; verify manually.</div>
+  {% else %}
+  <div class="banner"><strong>Duplicate</strong></div>
+  {% endif %}
+
+  <table class="compare-files">
+    <thead>
+      <tr><th></th><th>Original File</th><th>Duplicate File</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><strong>Filename</strong></td>
+        <td>{{ original.filename }}</td>
+        <td>{{ duplicate.filename }}</td>
+      </tr>
+      <tr>
+        <td><strong>SHA-256</strong></td>
+        <td><code>{{ original.sha256 }}</code></td>
+        <td><code>{{ duplicate.sha256 }}</code></td>
+      </tr>
+      <tr>
+        <td><strong>Review status</strong></td>
+        <td>{{ original.status }}</td>
+        <td>{{ duplicate.status }}</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <p class="muted"><strong>Reason:</strong> {{ classification.reason }}</p>
+
+  <h3>Field-by-field comparison</h3>
+  <table>
+    <thead>
+      <tr><th>Field</th><th>Original Invoice</th><th>Duplicate Invoice</th><th>Match</th></tr>
+    </thead>
+    <tbody>
+      {% for item in comparison %}
+      <tr>
+        <td>{{ item.field }}</td>
+        <td>{{ item.original or '—' }}</td>
+        <td>{{ item.duplicate or '—' }}</td>
+        <td>
+          {% set o = item.original | string | lower | trim if item.original else '' %}
+          {% set d = item.duplicate | string | lower | trim if item.duplicate else '' %}
+          <span class="{% if o and o == d %}text-ok{% else %}text-muted{% endif %}">
+            {% if o and o == d %}Match{% elif not o and not d %}—{% else %}Different{% endif %}
+          </span>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <p class="muted">Matching is case- and whitespace-insensitive. Amounts are compared as extracted text.</p>
+
+  <div class="actions" style="margin-top:1rem;">
+    <a href="{{ url_for('batch_review', batch_id=job.batch_id, review_id=original.review_id) }}" class="button">Open original invoice</a>
+    {% if duplicate.review_id %}
+    <a href="{{ url_for('batch_review', batch_id=job.batch_id, review_id=duplicate.review_id) }}" class="button">Open duplicate invoice</a>
+    {% endif %}
+    <a href="{{ url_for('batch_results', batch_id=job.batch_id) }}" class="button secondary">Back to batch results</a>
+  </div>
+</div>
+
+<p><a href="{{ url_for('history') }}">View full review history</a></p>
+
+<style>
+  .compare-files { margin-bottom: 1rem; }
+  .compare-files td, .compare-files th { padding: 0.4rem 0.6rem; }
+  .actions { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+  .text-ok { color: var(--ok); font-weight: 600; }
+</style>
+{% endblock %}
